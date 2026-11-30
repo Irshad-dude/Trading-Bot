@@ -605,8 +605,9 @@ export default function TradeChartVisualizer({
 
   const activeCandle = hoverIdx !== null && candles[hoverIdx] ? candles[hoverIdx] : null;
 
-  const isGold = trade.symbol === 'XAUUSD';
-  const isBtc = trade.symbol === 'BTCUSDT';
+  const isGold = trade.symbol === 'XAUUSD' || trade.symbol?.includes('XAU');
+  const isBtc = trade.symbol === 'BTCUSD' || trade.symbol === 'BTCUSDT' || trade.symbol?.includes('BTC');
+  const isEth = trade.symbol === 'ETHUSD' || trade.symbol === 'ETHUSDT' || trade.symbol?.includes('ETH');
 
   return (
     <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden shadow-sm flex flex-col transition-all">
@@ -622,7 +623,7 @@ export default function TradeChartVisualizer({
                 : `Trade #${trade.trade_num}`}
             </span>
             <span className="text-xs px-2.5 py-0.5 rounded-full font-mono font-semibold bg-white border border-slate-200 text-slate-700 shadow-2xs">
-              {isGold ? 'Gold (XAU/USD)' : isBtc ? 'Bitcoin (BTC)' : 'Ethereum (ETH)'}
+              {isGold ? 'Gold (XAU/USD)' : isBtc ? 'Bitcoin (BTC)' : isEth ? 'Ethereum (ETH)' : trade.symbol}
             </span>
             <span className="text-xs px-2.5 py-0.5 rounded-full font-mono font-bold bg-indigo-50 border border-indigo-200 text-indigo-700 shadow-2xs flex items-center gap-1">
               <ClockIcon className="w-3 h-3 text-indigo-600" />

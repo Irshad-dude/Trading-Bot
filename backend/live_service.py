@@ -507,13 +507,21 @@ class LiveMarketService:
             bos_lvl = float(pending_fvg.get("bos_price") or pending_fvg.get("bos_level") or 0.0)
             idm_lvl = float(pending_fvg.get("idm_price") or pending_fvg.get("idm_level") or 0.0)
             choch_lvl = float(pending_fvg.get("choch_price") or 0.0) if pending_fvg.get("choch_price") else None
-            fvg_top_val = pending_fvg.get("fvg_top")
-            fvg_bot_val = pending_fvg.get("fvg_bottom")
-            planned_entry = float(fvg_top_val) if pending_fvg.get("direction") == "LONG" else float(fvg_bot_val)
-            entry_val = planned_entry
-            sl_val = float(pending_fvg.get("stop_loss") or (pending_fvg.get("c1_low") if pending_fvg.get("direction") == "LONG" else pending_fvg.get("c1_high")))
-            risk_d = abs(entry_val - sl_val)
-            tp_val = float(pending_fvg.get("take_profit") or (entry_val + 2.0 * risk_d if pending_fvg.get("direction") == "LONG" else entry_val - 2.0 * risk_d))
+            fvg_top_val = pending_fvg.get("fvg_top") if pending_fvg.get("fvg_top") is not None else pending_fvg.get("top")
+            fvg_bot_val = pending_fvg.get("fvg_bottom") if pending_fvg.get("fvg_bottom") is not None else pending_fvg.get("bottom")
+            if fvg_top_val is not None and fvg_bot_val is not None:
+                fvg_top_val = float(fvg_top_val)
+                fvg_bot_val = float(fvg_bot_val)
+                planned_entry = float(fvg_top_val) if pending_fvg.get("direction") == "LONG" else float(fvg_bot_val)
+                entry_val = planned_entry
+                sl_val = float(pending_fvg.get("stop_loss") or (pending_fvg.get("c1_low") if pending_fvg.get("direction") == "LONG" else pending_fvg.get("c1_high")) or 0.0)
+                risk_d = abs(entry_val - sl_val) if sl_val else 0.0
+                tp_val = float(pending_fvg.get("take_profit") or (entry_val + 2.0 * risk_d if pending_fvg.get("direction") == "LONG" else entry_val - 2.0 * risk_d)) if risk_d else None
+            else:
+                planned_entry = None
+                entry_val = None
+                sl_val = None
+                tp_val = None
             setup_stage = "FVG_TOUCH"
             stage_status = "WAITING"
             angle_val = pending_fvg.get("angle")
