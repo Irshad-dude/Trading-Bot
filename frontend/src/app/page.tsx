@@ -104,6 +104,7 @@ interface TradeRecord {
   setup: string;
   ai_confidence: number;
   status: string;
+  pnl?: number;
   timestamp: string;
 }
 
@@ -529,9 +530,30 @@ export default function Dashboard() {
   }, [selectedLiveSymbol]);
 
   const [selectedPaperTrade, setSelectedPaperTrade] = useState<PaperTradeRecord | null>(null);
+  const [selectedLedgerTrade, setSelectedLedgerTrade] = useState<PaperTradeRecord | null>(null);
   const [paperTableTab, setPaperTableTab] = useState<'open' | 'closed'>('open');
   const [executingTrade, setExecutingTrade] = useState<boolean>(false);
   const [closingTradeId, setClosingTradeId] = useState<string | null>(null);
+
+  // Ensure candles are loaded when inspecting a trade in the Ledger tab
+  useEffect(() => {
+    const sym = selectedLedgerTrade?.symbol;
+    if (!sym || liveCandlesBySymbol[sym]) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const res = await callBackend(`/strategy-monitor/candles?symbol=${encodeURIComponent(sym)}`);
+        if (!res.ok) return;
+        const data = await res.json();
+        if (!cancelled && data && Array.isArray(data.candles) && data.candles.length > 0) {
+          setLiveCandlesBySymbol(prev => ({ ...prev, [sym]: data }));
+        }
+      } catch {
+        // ignore transient errors
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [selectedLedgerTrade?.symbol, liveCandlesBySymbol]);
 
   const handleManualTradeExecution = async (customParams?: {
     symbol?: string;
@@ -584,13 +606,13 @@ export default function Dashboard() {
 
   const getLiveChartTradeItem = (
     symbol: string,
-    row: ScanResult,
+    row?: ScanResult | null,
     liveData?: TradeCandleData | null,
     paperTrade?: PaperTradeRecord | null
   ): BacktestTrade => {
     const isEth = symbol === 'ETHUSD' || symbol === 'ETHUSDT';
-    const monitor = row.strategy_monitor;
-    const chain = row.chain_monitor || monitor?.chain_of_choch;
+    const monitor = row?.strategy_monitor;
+    const chain = row?.chain_monitor || monitor?.chain_of_choch;
 
     // If an active or completed paper trade is selected for inspection, map it directly
     if (paperTrade) {
@@ -642,7 +664,7 @@ export default function Dashboard() {
     const isActive = Boolean(openTrade || liveData?.is_active_trade);
     const activePos = openTrade || liveData?.open_trade;
 
-    const currentPrice = liveData?.current_price ?? row.last_price ?? monitor?.current_price ?? 0;
+    const currentPrice = liveData?.current_price ?? row?.last_price ?? monitor?.current_price ?? 0;
     const hasActiveSetup = isActive || Boolean(liveData?.planned_entry != null && liveData?.local_bos_idx != null);
 
     const idmLevel = hasActiveSetup ? (liveData?.idm_level ?? activePos?.idm_price) : undefined;
@@ -3048,66 +3070,216 @@ export default function Dashboard() {
         {/* ══════════════════════════════════════════════════════════════════
             TAB 4: TRADE LEDGER
             ══════════════════════════════════════════════════════════════════ */}
-        {activeTab === 'trades' && (
-          <div className="bg-white border border-slate-200 rounded-xl overflow-hidden shadow-xs">
-            <div className="px-5 py-3.5 border-b border-slate-100 bg-slate-50/70 flex items-center justify-between">
-              <span className="text-xs font-semibold text-slate-700 flex items-center gap-2">
-                <BarChart2Icon className="w-3.5 h-3.5 text-slate-700" />
-                Exchange trade ledger
-              </span>
-              <span className="text-xs font-mono text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-md border border-emerald-200 font-medium">
-                Binance Demo Connected
-              </span>
-            </div>
-            <div className="overflow-x-auto">
-              <table className="w-full border-collapse text-xs font-mono tabular-nums">
-                <thead>
-                  <tr className="border-b border-slate-200 bg-slate-50/50">
-                    {['Time', 'Asset', 'Side', 'Quantity', 'Fill price', 'Total (USDT)', 'Order ID', 'Status'].map(h => (
-                      <th key={h} className="px-4 py-2.5 text-left text-xs font-medium text-slate-500 whitespace-nowrap">{h}</th>
-                    ))}
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {(!status?.trade_history || status.trade_history.length === 0) ? (
-                    <tr>
-                      <td colSpan={8} className="px-5 py-12 text-center text-xs font-mono text-slate-400">
-                        No live trades executed yet in this session.
-                      </td>
-                    </tr>
-                  ) : (
-                    status.trade_history.map(t => (
-                      <tr key={t.id} className="hover:bg-slate-50/70 transition-colors">
-                        <td className="px-4 py-3 text-slate-500">{new Date(t.timestamp).toLocaleTimeString()}</td>
-                        <td className="px-4 py-3 font-semibold text-slate-900">{t.symbol}</td>
-                        <td className="px-4 py-3">
-                          <Badge
-                            label={t.direction}
-                            color={t.direction === 'BUY' || t.direction === 'LONG' ? 'green' : 'red'}
-                          />
-                        </td>
-                        <td className="px-4 py-3 text-slate-800">{t.amount ? t.amount.toFixed(4) : '—'}</td>
-                        <td className="px-4 py-3 text-slate-700">
-                          {t.entry_price ? `$${t.entry_price.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : '—'}
-                        </td>
-                        <td className="px-4 py-3 text-emerald-700 font-medium">
-                          {t.cost ? `$${t.cost.toFixed(2)}` : '—'}
-                        </td>
-                        <td className="px-4 py-3 text-slate-500">{t.order_id || t.id}</td>
-                        <td className="px-4 py-3">
-                          <Badge
-                            label={t.status}
-                            color={t.status === 'EXECUTED' ? 'green' : t.status === 'FAILED' ? 'red' : 'amber'}
-                          />
-                        </td>
+        {activeTab === 'trades' && (() => {
+          const allPaperTrades: PaperTradeRecord[] = [
+            ...(status?.paper_trades_open ?? []),
+            ...(status?.paper_trades_closed ?? []),
+          ];
+
+          const resolvePaperTradeForLedger = (t: TradeRecord): PaperTradeRecord => {
+            const match = allPaperTrades.find(
+              pt => pt.trade_id === (t.order_id || t.id) || pt.trade_id === t.id
+            );
+            if (match) return match;
+            const pnl = Number(t.pnl ?? 0);
+            const isWin = pnl > 0;
+            const isOpen = t.status === 'OPEN';
+            return {
+              trade_id: t.order_id || t.id,
+              signal_id: t.id,
+              strategy_name: t.setup || 'CHAIN_OF_CHOCH_15M',
+              symbol: t.symbol,
+              timeframe: '5M',
+              direction: t.direction === 'BUY' ? 'LONG' : t.direction === 'SELL' ? 'SHORT' : t.direction,
+              action_label: t.direction,
+              market_trend: (t.direction === 'LONG' || t.direction === 'BUY') ? 'BULLISH' : 'BEARISH',
+              entry_price: Number(t.entry_price ?? 0),
+              stop_loss: Number(t.stop_loss ?? 0),
+              take_profit: Number(t.take_profit ?? 0),
+              risk_distance: Math.abs(Number(t.entry_price ?? 0) - Number(t.stop_loss ?? 0)),
+              risk_amount: Number(t.cost ?? 50),
+              position_size: Number(t.amount ?? 0),
+              current_price: Number(t.entry_price ?? 0),
+              unrealized_pnl: isOpen ? pnl : 0,
+              realized_pnl: isOpen ? 0 : pnl,
+              mfe: 0,
+              mae: 0,
+              status: isOpen ? 'OPEN' : 'CLOSED',
+              exit_price: isOpen ? undefined : (isWin ? Number(t.take_profit) : Number(t.stop_loss)),
+              exit_condition: isOpen ? undefined : (isWin ? 'TP_HIT' : 'SL_HIT'),
+              final_result: isOpen ? undefined : (isWin ? 'WIN' : 'LOSS'),
+              opened_at: t.timestamp,
+              closed_at: isOpen ? undefined : t.timestamp,
+              reasoning: `${t.setup || 'SMC'} ${t.direction} @ $${Number(t.entry_price).toLocaleString()}`,
+            };
+          };
+
+          const ledgerScannerRow = selectedLedgerTrade
+            ? (status?.scanner_results || []).find(r => r.symbol === selectedLedgerTrade.symbol) || null
+            : null;
+
+          return (
+            <div className="flex flex-col gap-5">
+              {/* Interactive Chart Inspector for Selected Ledger Trade */}
+              {selectedLedgerTrade && (
+                <div id="ledger-trade-chart" className="bg-white border border-sky-200 rounded-2xl overflow-hidden shadow-sm">
+                  <div className="px-5 py-2.5 bg-sky-50 border-b border-sky-200 flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-3 flex-wrap">
+                      <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-sky-600 text-white font-mono">
+                        INSPECTING LEDGER TRADE · {selectedLedgerTrade.symbol} {selectedLedgerTrade.direction}
+                      </span>
+                      <span className="text-xs font-mono text-slate-700">
+                        Entry: <strong>${Number(selectedLedgerTrade.entry_price).toLocaleString()}</strong>
+                      </span>
+                      {selectedLedgerTrade.exit_price && (
+                        <span className="text-xs font-mono text-slate-700">
+                          Exit: <strong>${Number(selectedLedgerTrade.exit_price).toLocaleString()}</strong> ({selectedLedgerTrade.final_result || selectedLedgerTrade.exit_condition})
+                        </span>
+                      )}
+                      <span className={`text-xs font-bold font-mono ${
+                        ((selectedLedgerTrade.status === 'OPEN' ? selectedLedgerTrade.unrealized_pnl : selectedLedgerTrade.realized_pnl) ?? 0) >= 0
+                          ? 'text-emerald-700'
+                          : 'text-rose-700'
+                      }`}>
+                        P&amp;L: {((selectedLedgerTrade.status === 'OPEN' ? selectedLedgerTrade.unrealized_pnl : selectedLedgerTrade.realized_pnl) ?? 0) >= 0 ? '+' : ''}
+                        ${Number((selectedLedgerTrade.status === 'OPEN' ? selectedLedgerTrade.unrealized_pnl : selectedLedgerTrade.realized_pnl) ?? 0).toFixed(2)}
+                      </span>
+                    </div>
+                    <button
+                      onClick={() => setSelectedLedgerTrade(null)}
+                      className="px-3 py-1 rounded-md text-xs font-mono font-semibold bg-white border border-slate-300 text-slate-700 hover:bg-slate-100 cursor-pointer shadow-2xs"
+                    >
+                      ✕ Close Chart
+                    </button>
+                  </div>
+                  <TradeChartVisualizer
+                    trade={getLiveChartTradeItem(
+                      selectedLedgerTrade.symbol,
+                      ledgerScannerRow,
+                      liveCandlesBySymbol[selectedLedgerTrade.symbol] || null,
+                      selectedLedgerTrade
+                    )}
+                    candleData={liveCandlesBySymbol[selectedLedgerTrade.symbol] || null}
+                    onClose={() => setSelectedLedgerTrade(null)}
+                    hasPrev={false}
+                    hasNext={false}
+                  />
+                </div>
+              )}
+
+              <div className="bg-white border border-slate-200 rounded-xl overflow-hidden shadow-xs">
+                <div className="px-5 py-3.5 border-b border-slate-100 bg-slate-50/70 flex items-center justify-between">
+                  <div className="flex items-center gap-2.5">
+                    <BarChart2Icon className="w-3.5 h-3.5 text-slate-700" />
+                    <span className="text-xs font-semibold text-slate-700">
+                      Exchange &amp; Paper Trade Ledger
+                    </span>
+                    <span className="text-[11px] font-mono text-slate-400 hidden sm:inline">
+                      · Click any trade row to inspect BOS, IDM, FVG, Entry, SL &amp; TP on chart
+                    </span>
+                  </div>
+                  <span className="text-xs font-mono text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-md border border-emerald-200 font-medium">
+                    Binance Demo Connected
+                  </span>
+                </div>
+                <div className="overflow-x-auto">
+                  <table className="w-full border-collapse text-xs font-mono tabular-nums">
+                    <thead>
+                      <tr className="border-b border-slate-200 bg-slate-50/50">
+                        {['Time', 'Asset', 'Side', 'Quantity', 'Fill price', 'SL / TP', 'P&L', 'Order ID', 'Status', 'Chart'].map(h => (
+                          <th key={h} className="px-4 py-2.5 text-left text-xs font-medium text-slate-500 whitespace-nowrap">{h}</th>
+                        ))}
                       </tr>
-                    ))
-                  )}
-                </tbody>
-              </table>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {(!status?.trade_history || status.trade_history.length === 0) ? (
+                        <tr>
+                          <td colSpan={10} className="px-5 py-12 text-center text-xs font-mono text-slate-400">
+                            No live trades executed yet in this session.
+                          </td>
+                        </tr>
+                      ) : (
+                        status.trade_history.map(t => {
+                          const resolvedPt = resolvePaperTradeForLedger(t);
+                          const pnl = Number(
+                            resolvedPt.status === 'OPEN'
+                              ? (resolvedPt.unrealized_pnl ?? t.pnl ?? 0)
+                              : (resolvedPt.realized_pnl ?? t.pnl ?? 0)
+                          );
+                          const isProfit = pnl >= 0;
+                          const isSelected = selectedLedgerTrade?.trade_id === resolvedPt.trade_id;
+                          return (
+                            <tr
+                              key={t.id}
+                              onClick={() => {
+                                setSelectedLedgerTrade(resolvedPt);
+                                setTimeout(() => {
+                                  document.getElementById('ledger-trade-chart')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                                }, 50);
+                              }}
+                              className={`transition-colors cursor-pointer ${
+                                isSelected
+                                  ? 'bg-sky-50 ring-1 ring-sky-400 font-semibold'
+                                  : 'hover:bg-slate-50/70'
+                              }`}
+                            >
+                              <td className="px-4 py-3 text-slate-500 whitespace-nowrap">{new Date(t.timestamp).toLocaleTimeString()}</td>
+                              <td className="px-4 py-3 font-semibold text-slate-900">{t.symbol}</td>
+                              <td className="px-4 py-3">
+                                <Badge
+                                  label={t.direction}
+                                  color={t.direction === 'BUY' || t.direction === 'LONG' ? 'green' : 'red'}
+                                />
+                              </td>
+                              <td className="px-4 py-3 text-slate-800">{t.amount ? t.amount.toFixed(4) : '—'}</td>
+                              <td className="px-4 py-3 text-slate-700">
+                                {t.entry_price ? `$${t.entry_price.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : '—'}
+                              </td>
+                              <td className="px-4 py-3 text-[11px] whitespace-nowrap">
+                                <span className="text-rose-600">${Number(t.stop_loss ?? 0).toLocaleString()}</span>
+                                <span className="text-slate-400 mx-1">/</span>
+                                <span className="text-emerald-600">${Number(t.take_profit ?? 0).toLocaleString()}</span>
+                              </td>
+                              <td className={`px-4 py-3 font-bold whitespace-nowrap ${isProfit ? 'text-emerald-700' : 'text-rose-700'}`}>
+                                {isProfit ? '+' : ''}${pnl.toFixed(2)}
+                              </td>
+                              <td className="px-4 py-3 text-slate-500">{t.order_id || t.id}</td>
+                              <td className="px-4 py-3">
+                                <Badge
+                                  label={resolvedPt.final_result || t.status}
+                                  color={
+                                    resolvedPt.final_result === 'WIN' || t.status === 'EXECUTED'
+                                      ? 'green'
+                                      : resolvedPt.final_result === 'LOSS' || t.status === 'FAILED'
+                                      ? 'red'
+                                      : 'amber'
+                                  }
+                                />
+                              </td>
+                              <td className="px-4 py-3" onClick={e => e.stopPropagation()}>
+                                <button
+                                  onClick={() => {
+                                    setSelectedLedgerTrade(resolvedPt);
+                                    setTimeout(() => {
+                                      document.getElementById('ledger-trade-chart')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                                    }, 50);
+                                  }}
+                                  className="px-2.5 py-1 rounded bg-sky-50 text-sky-700 hover:bg-sky-100 border border-sky-200 text-[10px] font-bold transition-colors cursor-pointer whitespace-nowrap"
+                                >
+                                  {isSelected ? 'Viewing' : 'Inspect Chart'}
+                                </button>
+                              </td>
+                            </tr>
+                          );
+                        })
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
             </div>
-          </div>
-        )}
+          );
+        })()}
 
       </main>
     </div>
