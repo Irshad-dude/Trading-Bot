@@ -478,7 +478,7 @@ class LiveMarketService:
             local_c1_idx = _shift_idx(open_trade.get("c1_idx"))
             local_c2_idx = _shift_idx(open_trade.get("c2_idx"))
             local_c3_idx = _shift_idx(open_trade.get("c3_idx"))
-            local_entry_idx = _shift_idx(open_trade.get("entry_idx")) or (n - 1)
+            local_entry_idx = _shift_idx(open_trade.get("entry_idx"))
             sh_price = float(open_trade.get("sh_price") or open_trade.get("bos_level") or 0.0)
             bos_lvl = float(open_trade.get("bos_price") or open_trade.get("bos_level") or 0.0)
             idm_lvl = float(open_trade.get("idm_price") or open_trade.get("idm_level") or 0.0)
@@ -492,6 +492,54 @@ class LiveMarketService:
             setup_stage = "ACTIVE_TRADE"
             stage_status = "RUNNING"
             angle_val = open_trade.get("angle")
+
+            # Reconstruct candle-anchored indices from persisted trade timestamps & price levels if DB lacked raw indices
+            if local_entry_idx is None and n > 0:
+                sig_ts = str(open_trade.get("signal_timestamp") or open_trade.get("opened_at") or "")
+                sig_prefix = sig_ts[:16].replace(" ", "T")
+                if sig_prefix:
+                    for idx_c in range(n - 1, -1, -1):
+                        if candles_list[idx_c][0][:16] <= sig_prefix:
+                            local_entry_idx = idx_c
+                            break
+                if local_entry_idx is None:
+                    for idx_c in range(n - 1, -1, -1):
+                        if candles_list[idx_c][3] <= entry_val <= candles_list[idx_c][2]:
+                            local_entry_idx = idx_c
+                            break
+                if local_entry_idx is None:
+                    local_entry_idx = n - 1
+
+            if local_c1_idx is None and n > 0 and local_entry_idx is not None:
+                for idx_c in range(local_entry_idx, max(-1, local_entry_idx - 25), -1):
+                    c_high, c_low = candles_list[idx_c][2], candles_list[idx_c][3]
+                    if (direction == "LONG" and abs(c_low - sl_val) <= max(0.05, sl_val * 0.0005)) or (
+                        direction == "SHORT" and abs(c_high - sl_val) <= max(0.05, sl_val * 0.0005)
+                    ):
+                        local_c1_idx = idx_c
+                        break
+                if local_c1_idx is None:
+                    local_c1_idx = max(0, local_entry_idx - 3)
+
+            if local_bos_idx is None and n > 0 and bos_lvl > 0 and local_c1_idx is not None:
+                search_end = min(n - 1, local_c1_idx + 2)
+                for idx_c in range(search_end, max(-1, search_end - 30), -1):
+                    c_close = candles_list[idx_c][4]
+                    if (direction == "LONG" and c_close > bos_lvl) or (direction == "SHORT" and c_close < bos_lvl):
+                        local_bos_idx = idx_c
+                    elif local_bos_idx is not None:
+                        break
+                if local_sh_idx is None and local_bos_idx is not None:
+                    local_sh_idx = max(0, local_bos_idx - 8)
+
+            if local_sweep_idx is None and n > 0 and idm_lvl > 0:
+                anchor_end = local_bos_idx if local_bos_idx is not None else (local_c1_idx or (n - 1))
+                for idx_c in range(anchor_end, max(-1, anchor_end - 35), -1):
+                    if candles_list[idx_c][3] <= idm_lvl <= candles_list[idx_c][2]:
+                        local_sweep_idx = idx_c
+                        break
+                if local_idm_idx is None and local_sweep_idx is not None:
+                    local_idm_idx = max(0, local_sweep_idx - 5)
 
         elif pending_fvg:
             # Setup confirmed and waiting for 15M candle retrace touch
