@@ -186,6 +186,7 @@ class ChainOfChochEngine:
         swing_lows: List[Tuple[int, float]],
         min_trend_angle: Optional[float] = None,
         allow_entries: bool = True,
+        allow_choch_reversal: bool = True,
     ) -> Dict[str, Any]:
         """
         Processes a single newly closed candle at index `i` on prepared DataFrame `df`
@@ -476,64 +477,66 @@ class ChainOfChochEngine:
                 choch_data = state.current_choch
                 state.current_choch = None
                 state.last_choch_level = round(float(choch_data["price"]), 2)
-                c1_idx = i - 1
-                state.pending_breakout = {
-                    "type": "REVERSAL_CHOCH",
-                    "direction": "SHORT",
-                    "sh_idx": choch_data.get("sh_idx", choch_data["idx"]),
-                    "sh_price": choch_data.get("sh_price", choch_data["price"]),
-                    "idm_idx": choch_data.get("idm_idx", c1_idx),
-                    "idm_price": choch_data.get("idm_price", float(df["high"].iloc[c1_idx])),
-                    "sweep_idx": choch_data.get("sweep_idx", choch_data.get("idm_idx", c1_idx)),
-                    "sweep_price": choch_data.get("sweep_price", choch_data.get("idm_price", float(df["high"].iloc[c1_idx]))),
-                    "bos_idx": choch_data.get("bos_idx", i),
-                    "bos_price": choch_data.get("bos_price", c_close),
-                    "bos_level": choch_data.get("bos_level", choch_data.get("sh_price", choch_data["price"])),
-                    "idm_level": choch_data.get("idm_level", choch_data.get("idm_price", float(df["high"].iloc[c1_idx]))),
-                    "choch_idx": choch_data["idx"],
-                    "choch_price": choch_data["price"],
-                    "choch_break_idx": i,
-                    "choch_break_price": c_close,
-                    "c1_idx": c1_idx,
-                    "c2_idx": i,
-                    "c2_ts": ts_str,
-                    "angle": max_angle,
-                }
-                state.last_stage = "15M_CHOCH"
-                state.last_stage_status = "CONFIRMED_WAITING_C3"
-                events["breakout_event"] = state.pending_breakout
+                if allow_choch_reversal:
+                    c1_idx = i - 1
+                    state.pending_breakout = {
+                        "type": "REVERSAL_CHOCH",
+                        "direction": "SHORT",
+                        "sh_idx": choch_data.get("sh_idx", choch_data["idx"]),
+                        "sh_price": choch_data.get("sh_price", choch_data["price"]),
+                        "idm_idx": choch_data.get("idm_idx", c1_idx),
+                        "idm_price": choch_data.get("idm_price", float(df["high"].iloc[c1_idx])),
+                        "sweep_idx": choch_data.get("sweep_idx", choch_data.get("idm_idx", c1_idx)),
+                        "sweep_price": choch_data.get("sweep_price", choch_data.get("idm_price", float(df["high"].iloc[c1_idx]))),
+                        "bos_idx": choch_data.get("bos_idx", i),
+                        "bos_price": choch_data.get("bos_price", c_close),
+                        "bos_level": choch_data.get("bos_level", choch_data.get("sh_price", choch_data["price"])),
+                        "idm_level": choch_data.get("idm_level", choch_data.get("idm_price", float(df["high"].iloc[c1_idx]))),
+                        "choch_idx": choch_data["idx"],
+                        "choch_price": choch_data["price"],
+                        "choch_break_idx": i,
+                        "choch_break_price": c_close,
+                        "c1_idx": c1_idx,
+                        "c2_idx": i,
+                        "c2_ts": ts_str,
+                        "angle": max_angle,
+                    }
+                    state.last_stage = "15M_CHOCH"
+                    state.last_stage_status = "CONFIRMED_WAITING_C3"
+                    events["breakout_event"] = state.pending_breakout
 
             elif state.trend == "BEARISH" and c_close > state.current_choch["price"]:
                 state.trend = "BULLISH"
                 choch_data = state.current_choch
                 state.current_choch = None
                 state.last_choch_level = round(float(choch_data["price"]), 2)
-                c1_idx = i - 1
-                state.pending_breakout = {
-                    "type": "REVERSAL_CHOCH",
-                    "direction": "LONG",
-                    "sh_idx": choch_data.get("sh_idx", choch_data["idx"]),
-                    "sh_price": choch_data.get("sh_price", choch_data["price"]),
-                    "idm_idx": choch_data.get("idm_idx", c1_idx),
-                    "idm_price": choch_data.get("idm_price", float(df["low"].iloc[c1_idx])),
-                    "sweep_idx": choch_data.get("sweep_idx", choch_data.get("idm_idx", c1_idx)),
-                    "sweep_price": choch_data.get("sweep_price", choch_data.get("idm_price", float(df["low"].iloc[c1_idx]))),
-                    "bos_idx": choch_data.get("bos_idx", i),
-                    "bos_price": choch_data.get("bos_price", c_close),
-                    "bos_level": choch_data.get("bos_level", choch_data.get("sh_price", choch_data["price"])),
-                    "idm_level": choch_data.get("idm_level", choch_data.get("idm_price", float(df["low"].iloc[c1_idx]))),
-                    "choch_idx": choch_data["idx"],
-                    "choch_price": choch_data["price"],
-                    "choch_break_idx": i,
-                    "choch_break_price": c_close,
-                    "c1_idx": c1_idx,
-                    "c2_idx": i,
-                    "c2_ts": ts_str,
-                    "angle": max_angle,
-                }
-                state.last_stage = "15M_CHOCH"
-                state.last_stage_status = "CONFIRMED_WAITING_C3"
-                events["breakout_event"] = state.pending_breakout
+                if allow_choch_reversal:
+                    c1_idx = i - 1
+                    state.pending_breakout = {
+                        "type": "REVERSAL_CHOCH",
+                        "direction": "LONG",
+                        "sh_idx": choch_data.get("sh_idx", choch_data["idx"]),
+                        "sh_price": choch_data.get("sh_price", choch_data["price"]),
+                        "idm_idx": choch_data.get("idm_idx", c1_idx),
+                        "idm_price": choch_data.get("idm_price", float(df["low"].iloc[c1_idx])),
+                        "sweep_idx": choch_data.get("sweep_idx", choch_data.get("idm_idx", c1_idx)),
+                        "sweep_price": choch_data.get("sweep_price", choch_data.get("idm_price", float(df["low"].iloc[c1_idx]))),
+                        "bos_idx": choch_data.get("bos_idx", i),
+                        "bos_price": choch_data.get("bos_price", c_close),
+                        "bos_level": choch_data.get("bos_level", choch_data.get("sh_price", choch_data["price"])),
+                        "idm_level": choch_data.get("idm_level", choch_data.get("idm_price", float(df["low"].iloc[c1_idx]))),
+                        "choch_idx": choch_data["idx"],
+                        "choch_price": choch_data["price"],
+                        "choch_break_idx": i,
+                        "choch_break_price": c_close,
+                        "c1_idx": c1_idx,
+                        "c2_idx": i,
+                        "c2_ts": ts_str,
+                        "angle": max_angle,
+                    }
+                    state.last_stage = "15M_CHOCH"
+                    state.last_stage_status = "CONFIRMED_WAITING_C3"
+                    events["breakout_event"] = state.pending_breakout
 
         # ── Step E: Trend Continuation (BOS) & CHoCH Update ──────────────────
         if state.trend == "BULLISH" and is_trending:
@@ -697,6 +700,7 @@ class ChainOfChochEngine:
         starting_balance: float = 10000.0,
         risk_percent: float = 1.0,
         capture_windows: bool = True,
+        allow_choch_reversal: bool = True,
     ) -> Tuple[List[Dict[str, Any]], Dict[str, Any], float, ChainState]:
         """
         Runs the causal bar-by-bar simulation on a historical DataFrame.
@@ -722,6 +726,7 @@ class ChainOfChochEngine:
                 swing_lows=swing_lows,
                 min_trend_angle=min_trend_angle,
                 allow_entries=True,
+                allow_choch_reversal=allow_choch_reversal,
             )
 
             closed = ev.get("closed_trade")

@@ -19,6 +19,7 @@ def run_chain_of_choch(
     min_trend_angle: float = 35.0,
     starting_balance: float = 10000.0,
     risk_percent: float = 1.0,
+    allow_choch_reversal: bool = True,
 ) -> Tuple[Dict[str, Any], List[Dict[str, Any]], Dict[str, Any]]:
     """
     Historical backtest wrapper that executes the canonical ChainOfChochEngine
@@ -45,6 +46,7 @@ def run_chain_of_choch(
         starting_balance=starting_balance,
         risk_percent=risk_percent,
         capture_windows=True,
+        allow_choch_reversal=allow_choch_reversal,
     )
 
     total = len(trades)
