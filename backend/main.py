@@ -2,12 +2,21 @@ import asyncio
 import uuid
 import pandas as pd
 from datetime import datetime
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI, HTTPException, Response, status
 from fastapi.middleware.cors import CORSMiddleware
 from loguru import logger
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from typing import Optional
 import uvicorn
+
+from backend.auth import (
+    AUTH_COOKIE_NAME,
+    create_access_token,
+    get_current_user,
+    get_optional_user,
+    hash_password,
+    verify_password,
+)
 
 from backend.data.fetcher import DataFetcher
 from backend.strategy.smc import SMCEngine
@@ -88,6 +97,93 @@ async def health():
     }
 
 
+# ─── Multi-User Authentication & Authorization Endpoints ──────────────────────
+
+class RegisterRequest(BaseModel):
+    username: str = Field(..., min_length=3, max_length=32)
+    password: str = Field(..., min_length=6, max_length=128)
+    full_name: str = Field("", max_length=64)
+
+
+class LoginRequest(BaseModel):
+    username: str = Field(..., min_length=1, max_length=64)
+    password: str = Field(..., min_length=1, max_length=128)
+
+
+@app.post("/api/auth/register")
+async def register_user(req: RegisterRequest, response: Response):
+    clean_username = req.username.strip().lower()
+    if not clean_username.replace("_", "").replace("-", "").isalnum():
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Username may only contain letters, numbers, underscores, or hyphens.",
+        )
+    existing = journal_store.get_user_by_username(clean_username)
+    if existing:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Username is already registered. Please log in instead.",
+        )
+    pw_hash = hash_password(req.password)
+    user = journal_store.create_user(
+        username=clean_username,
+        password_hash=pw_hash,
+        full_name=req.full_name,
+    )
+    token = create_access_token(user["user_id"], user["username"], user["role"])
+    response.set_cookie(
+        key=AUTH_COOKIE_NAME,
+        value=token,
+        httponly=True,
+        samesite="lax",
+        max_age=60 * 60 * 24,
+    )
+    logger.info(f"[AUTH] New user registered: {user['username']} ({user['user_id']})")
+    return {"access_token": token, "token_type": "bearer", "user": user}
+
+
+@app.post("/api/auth/login")
+async def login_user(req: LoginRequest, response: Response):
+    user_record = journal_store.get_user_by_username(req.username)
+    if not user_record or not verify_password(req.password, user_record["password_hash"]):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid username or password.",
+        )
+    if not user_record.get("is_active", True):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="This account is deactivated.",
+        )
+    journal_store.update_last_login(user_record["user_id"])
+    safe_user = journal_store.get_user_by_id(user_record["user_id"]) or user_record
+    safe_user.pop("password_hash", None)
+    token = create_access_token(safe_user["user_id"], safe_user["username"], safe_user["role"])
+    response.set_cookie(
+        key=AUTH_COOKIE_NAME,
+        value=token,
+        httponly=True,
+        samesite="lax",
+        max_age=60 * 60 * 24,
+    )
+    logger.info(f"[AUTH] User logged in: {safe_user['username']} ({safe_user['user_id']})")
+    return {"access_token": token, "token_type": "bearer", "user": safe_user}
+
+
+@app.post("/api/auth/logout")
+async def logout_user(response: Response):
+    response.delete_cookie(key=AUTH_COOKIE_NAME)
+    return {"status": "logged_out"}
+
+
+@app.get("/api/auth/me")
+async def get_authenticated_me(current_user: dict = Depends(get_current_user)):
+    user = journal_store.get_user_by_id(current_user["user_id"])
+    if not user:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found.")
+    return {"user": user}
+
+
 @app.post("/api/strategy-monitor/scan")
 async def run_strategy_monitor_scan():
     """Fetch closed market data and diagnose BOTH strategies (paper/analysis mode only)."""
@@ -157,7 +253,7 @@ class ClosePaperTradeRequest(BaseModel):
 
 
 @app.post("/api/paper-trades/close")
-async def close_paper_trade(req: ClosePaperTradeRequest):
+async def close_paper_trade(req: ClosePaperTradeRequest, current_user: dict = Depends(get_current_user)):
     # Fetch fresh live ticker so manual close exits at exact real-time market Bid/Ask
     trade = next((t for t in paper_monitor.open_trades if t["trade_id"] == req.trade_id), None)
     exit_px = None
@@ -187,8 +283,10 @@ async def reconnect_feed():
 
 
 @app.get("/api/status")
-async def get_status():
+async def get_status(current_user: Optional[dict] = Depends(get_optional_user)):
+    user_profile = journal_store.get_user_by_id(current_user["user_id"]) if current_user else None
     return {
+        "current_user": user_profile,
         "is_running": bot.is_running,
         "is_paper_trading": config.PAPER_TRADING_ONLY,
         "paper_trading_only": config.PAPER_TRADING_ONLY,
@@ -255,22 +353,22 @@ class ControlRequest(BaseModel):
 
 
 @app.post("/api/control")
-async def control_engine(req: ControlRequest):
+async def control_engine(req: ControlRequest, current_user: dict = Depends(get_current_user)):
     if req.action == "start":
         if req.scan_interval:
             bot.scan_interval = req.scan_interval
         if req.risk_percent:
             bot.risk_percent = req.risk_percent
         bot.is_running = True
-        bot.add_log("Live Analysis Engine STARTED (Paper Trading Safety Lock ACTIVE).")
-        logger.info("[SYSTEM] Engine started via frontend (PAPER ONLY).")
-        return {"status": "started", "paper_trading_only": config.PAPER_TRADING_ONLY}
+        bot.add_log(f"Live Analysis Engine STARTED by {current_user['username']} ({current_user['user_id']}) [PAPER ONLY].")
+        logger.info(f"[SYSTEM] Engine started by {current_user['username']} ({current_user['user_id']}).")
+        return {"status": "started", "paper_trading_only": config.PAPER_TRADING_ONLY, "user_id": current_user["user_id"]}
 
     if req.action == "stop":
         bot.is_running = False
-        bot.add_log("Live Analysis Engine STOPPED by user.")
-        logger.info("[SYSTEM] Engine stopped via frontend.")
-        return {"status": "stopped"}
+        bot.add_log(f"Live Analysis Engine STOPPED by {current_user['username']} ({current_user['user_id']}).")
+        logger.info(f"[SYSTEM] Engine stopped by {current_user['username']} ({current_user['user_id']}).")
+        return {"status": "stopped", "user_id": current_user["user_id"]}
 
     return {"error": "Invalid action. Use 'start' or 'stop'."}
 
@@ -288,7 +386,7 @@ class ManualTradeRequest(BaseModel):
 
 
 @app.post("/api/trade/manual")
-async def manual_trade(req: ManualTradeRequest):
+async def manual_trade(req: ManualTradeRequest, current_user: dict = Depends(get_current_user)):
     """
     When PAPER_TRADING_ONLY is True (safety lock), simulates a manual paper trade
     using exact SMC detected levels or live Bid/Ask (zero real capital risked).
@@ -364,7 +462,7 @@ class CancelOrderRequest(BaseModel):
 
 
 @app.post("/api/order/cancel")
-async def cancel_order_api(req: CancelOrderRequest):
+async def cancel_order_api(req: CancelOrderRequest, current_user: dict = Depends(get_current_user)):
     closed = paper_monitor.close_manual(req.order_id)
     if closed:
         live_service._sync_bot_state_from_store()

@@ -135,6 +135,27 @@ class JournalStore:
             )
             """
         )
+        cur.execute(
+            """
+            CREATE TABLE IF NOT EXISTS users (
+                user_id TEXT PRIMARY KEY,
+                username TEXT UNIQUE NOT NULL,
+                password_hash TEXT NOT NULL,
+                full_name TEXT DEFAULT '',
+                role TEXT NOT NULL DEFAULT 'trader',
+                balance REAL NOT NULL DEFAULT 10000.0,
+                is_active INTEGER NOT NULL DEFAULT 1,
+                created_at TEXT NOT NULL,
+                last_login_at TEXT
+            )
+            """
+        )
+        cur.execute(
+            "CREATE INDEX IF NOT EXISTS idx_users_username ON users(username)"
+        )
+        cols = [r[1] for r in cur.execute("PRAGMA table_info(paper_trades)").fetchall()]
+        if "user_id" not in cols:
+            cur.execute("ALTER TABLE paper_trades ADD COLUMN user_id TEXT DEFAULT 'default'")
         self._conn.commit()
 
     def close(self) -> None:
@@ -341,5 +362,77 @@ class JournalStore:
                     json.dumps(payload or {}, default=str),
                     _utc_now(),
                 ),
+            )
+            self._conn.commit()
+
+    # ── Users & Multi-User Auth ──────────────────────────────────────────
+    @staticmethod
+    def _public_user(row: sqlite3.Row) -> Dict[str, Any]:
+        return {
+            "user_id": row["user_id"],
+            "username": row["username"],
+            "full_name": row["full_name"] or "",
+            "role": row["role"],
+            "balance": float(row["balance"]),
+            "is_active": bool(row["is_active"]),
+            "created_at": row["created_at"],
+            "last_login_at": row["last_login_at"],
+        }
+
+    def create_user(
+        self,
+        username: str,
+        password_hash: str,
+        full_name: str = "",
+        role: str = "trader",
+        initial_balance: float = 10000.0,
+    ) -> Dict[str, Any]:
+        import uuid
+
+        clean_username = username.strip().lower()
+        user_id = f"usr_{uuid.uuid4().hex[:12]}"
+        now = _utc_now()
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO users (
+                    user_id, username, password_hash, full_name, role,
+                    balance, is_active, created_at, last_login_at
+                ) VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?)
+                """,
+                (user_id, clean_username, password_hash, full_name.strip(), role, initial_balance, now, now),
+            )
+            self._conn.commit()
+            row = self._conn.execute(
+                "SELECT * FROM users WHERE user_id = ?", (user_id,)
+            ).fetchone()
+            return self._public_user(row)
+
+    def get_user_by_username(self, username: str) -> Optional[Dict[str, Any]]:
+        clean_username = username.strip().lower()
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM users WHERE username = ?", (clean_username,)
+            ).fetchone()
+            if not row:
+                return None
+            data = self._public_user(row)
+            data["password_hash"] = row["password_hash"]
+            return data
+
+    def get_user_by_id(self, user_id: str) -> Optional[Dict[str, Any]]:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM users WHERE user_id = ?", (user_id,)
+            ).fetchone()
+            if not row:
+                return None
+            return self._public_user(row)
+
+    def update_last_login(self, user_id: str) -> None:
+        with self._lock:
+            self._conn.execute(
+                "UPDATE users SET last_login_at = ? WHERE user_id = ?",
+                (_utc_now(), user_id),
             )
             self._conn.commit()

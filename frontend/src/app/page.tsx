@@ -1,6 +1,14 @@
 'use client';
 
 import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
+import { useRouter } from 'next/navigation';
+import {
+  clearAuthSession,
+  getStoredToken,
+  getStoredUser,
+  saveAuthSession,
+  type AuthUser,
+} from '@/lib/auth';
 import TradeChartVisualizer, { TradeCandleData } from './components/TradeChartVisualizer';
 import TradeGraphVisualizer, { CandidateSetupData } from './components/TradeGraphVisualizer';
 import TradingViewWidget from './components/TradingViewWidget';
@@ -335,13 +343,23 @@ interface BotStatus {
 // ─── Backend API Client (Dual-Route: Proxied Same-Origin + Direct Fallback) ──
 async function callBackend(endpoint: string, options?: RequestInit): Promise<Response> {
   const cleanEndpoint = endpoint.startsWith('/api') ? endpoint.slice(4) : (endpoint.startsWith('/') ? endpoint : `/${endpoint}`);
+  const token = getStoredToken();
+  const mergedHeaders = new Headers(options?.headers || {});
+  if (token && !mergedHeaders.has('Authorization')) {
+    mergedHeaders.set('Authorization', `Bearer ${token}`);
+  }
+  const reqOpts: RequestInit = {
+    ...options,
+    headers: mergedHeaders,
+    credentials: 'include',
+  };
   try {
-    const res = await fetch(`/api/backend${cleanEndpoint}`, options);
-    if (res.ok) return res;
+    const res = await fetch(`/api/backend${cleanEndpoint}`, reqOpts);
+    if (res.ok || res.status === 401 || res.status === 403) return res;
   } catch {
     // ignore and try direct fallback
   }
-  return fetch(`http://127.0.0.1:8000/api${cleanEndpoint}`, options);
+  return fetch(`http://127.0.0.1:8000/api${cleanEndpoint}`, reqOpts);
 }
 
 // ─── Hooks ───────────────────────────────────────────────────────────────────
@@ -436,6 +454,57 @@ function Badge({ label, color }: { label: string; color: 'green' | 'red' | 'cyan
 
 // ─── Main Dashboard ───────────────────────────────────────────────────────────
 export default function Dashboard() {
+  const router = useRouter();
+  const [authUser, setAuthUser] = useState<AuthUser | null>(() => getStoredUser());
+  const [authChecking, setAuthChecking] = useState<boolean>(true);
+
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      const token = getStoredToken();
+      if (!token) {
+        router.replace('/login');
+        return;
+      }
+      try {
+        const res = await callBackend('/auth/me');
+        if (!res.ok) {
+          clearAuthSession();
+          if (!cancelled) router.replace('/login');
+          return;
+        }
+        const data = await res.json();
+        if (!cancelled && data?.user) {
+          saveAuthSession(token, data.user as AuthUser);
+          setAuthUser(data.user as AuthUser);
+          setAuthChecking(false);
+        }
+      } catch {
+        // If backend is temporarily restarting, keep stored user if present
+        if (!cancelled) {
+          if (getStoredUser()) {
+            setAuthChecking(false);
+          } else {
+            router.replace('/login');
+          }
+        }
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [router]);
+
+  const handleLogout = async () => {
+    try {
+      await callBackend('/auth/logout', { method: 'POST' });
+    } catch {
+      // ignore
+    }
+    clearAuthSession();
+    router.replace('/login');
+  };
+
   const { status, connected, refreshStatus, sendControl, sendManualTrade, cancelOrder } = useBackend();
   const [liveCandlesBySymbol, setLiveCandlesBySymbol] = useState<Record<string, TradeCandleData>>({});
   const [scanningNow, setScanningNow] = useState(false);
@@ -1151,6 +1220,15 @@ export default function Dashboard() {
     }
   };
 
+  if (authChecking) {
+    return (
+      <div className="min-h-screen bg-[#f8fafc] flex flex-col items-center justify-center gap-3 text-xs font-mono text-slate-500">
+        <div className="w-7 h-7 border-2 border-slate-900 border-t-transparent rounded-full animate-spin" />
+        <span>Verifying session &amp; user authorization...</span>
+      </div>
+    );
+  }
+
   return (
     <div className="min-h-screen bg-[#f8fafc] text-slate-800 flex flex-col font-sans">
       
@@ -1228,6 +1306,23 @@ export default function Dashboard() {
             <span>{status?.is_running ? 'Stop Engine' : 'Start Engine'}</span>
           </button>
 
+
+          {/* Authenticated User Badge & Logout */}
+          {authUser && (
+            <div className="flex items-center gap-2 pl-2 border-l border-slate-200">
+              <div className="hidden xl:flex flex-col text-right leading-tight">
+                <span className="text-[11px] font-bold text-slate-800 font-mono">{authUser.username}</span>
+                <span className="text-[9.5px] font-mono text-slate-400">{authUser.user_id}</span>
+              </div>
+              <button
+                onClick={handleLogout}
+                className="h-8 px-2.5 rounded-lg text-[11px] font-mono font-semibold border border-slate-200 bg-white text-slate-600 hover:text-rose-700 hover:border-rose-200 hover:bg-rose-50 transition-colors cursor-pointer"
+                title={`Signed in as ${authUser.username} (${authUser.user_id})`}
+              >
+                Logout
+              </button>
+            </div>
+          )}
 
           {/* Clock */}
           <div className="hidden lg:flex items-center gap-1.5 text-[11px] font-mono text-slate-500 pl-3 border-l border-slate-200">
